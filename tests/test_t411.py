@@ -110,8 +110,8 @@ class TestSearchExisting:
 
         dupes, _ = self._search(monkeypatch, handler)
         assert dupes == [
-            {"name": "Titre alternatif MULTi VFF 1080p-GRP", "size": 1000, "link": "https://t411.org/details.php?id=1", "id": "1"},
-            {"name": NAME, "size": 1000, "link": "https://t411.org/details.php?id=2", "id": "2"},
+            {"name": "Titre alternatif MULTi VFF 1080p-GRP", "size": 1000, "link": "https://t411.org/details.php?id=1", "id": "1", "download": "https://t411.org/download.php?id=1"},
+            {"name": NAME, "size": 1000, "link": "https://t411.org/details.php?id=2", "id": "2", "download": "https://t411.org/download.php?id=2"},
         ]
 
     @pytest.mark.parametrize(
@@ -165,6 +165,31 @@ class TestSearchExisting:
         dupes, meta = self._search(monkeypatch, lambda _request: httpx.Response(response[0], text=response[1]))
         assert dupes == []
         assert meta["skipping"] == "T411"
+
+
+class TestCrossSeed:
+    def test_search_results_never_hold_the_passkey(self, monkeypatch: Any) -> None:
+        _mock_http(monkeypatch, lambda _request: httpx.Response(200, text=_feed(NAME)))
+        items = asyncio.run(_tracker()._search_torznab({"t": "search", "q": "x"}))
+        assert items and items[0]["download"] == "https://t411.org/download.php?id=1"
+        assert PASSKEY not in str(items)
+
+    def test_no_download_link_without_a_passkey(self, monkeypatch: Any) -> None:
+        tracker = T411({"TRACKERS": {"T411": {}}, "DEFAULT": {"tmdb_api": "fake"}})
+        _mock_http(monkeypatch, lambda _request: httpx.Response(200, text=_feed(NAME)))
+        items = asyncio.run(tracker._search_torznab({"t": "search", "q": "x"}))
+        assert items and "download" not in items[0]
+
+    def test_passkey_is_encoded_and_added_to_the_site_url(self) -> None:
+        tracker = _tracker()
+        tracker.passkey = "a+b&c"
+        assert tracker.cross_seed_url("https://t411.org/download.php?id=1") == "https://t411.org/download.php?id=1&passkey=a%2Bb%26c"
+
+    @pytest.mark.parametrize(
+        "url", ["http://t411.org/download.php?id=1", "https://t411.org.example/download.php?id=1", "https://example.org/?u=https://t411.org/", "https://t411.org@example.org/x?id=1"]
+    )
+    def test_passkey_never_goes_to_another_origin(self, url: str) -> None:
+        assert _tracker().cross_seed_url(url) == url
 
 
 class TestUpload:

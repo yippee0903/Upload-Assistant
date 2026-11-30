@@ -18,6 +18,8 @@
 #     the result holds a <div>, which [center] and [img] produce; that <div>
 #     also keeps [img] thumbnails from sitting side by side. It escapes the
 #     URLs of [url] itself, so they must not contain "&".
+#   GET  /download.php?id=&passkey=   the .torrent with the user's announce
+#     (401 without a passkey). Also carries public trackers; not private.
 #   GET  /torznab           search feed (no auth), limit (100 max) and offset.
 #     q is one contiguous substring of the stored title: word order and
 #     separators matter, and titles mix dots and spaces. season/ep are
@@ -34,6 +36,7 @@ import html
 import os
 import re
 from typing import Any, Optional
+from urllib.parse import quote, urlparse
 
 import aiofiles
 import defusedxml.ElementTree as ET
@@ -249,8 +252,6 @@ class T411(FrenchTrackerMixin):
                         console.print(f"[dim]{self.tracker} dupe skip ({reason} mismatch): {name}[/dim]")
                     continue
                 seen_links.add(item["link"])
-                # No "download" key: cross-seeding would add a public torrent
-                # to the client without any upload to this site.
                 dupes.append(item)
 
         if debug:
@@ -277,17 +278,28 @@ class T411(FrenchTrackerMixin):
             for item in page:
                 link = (item.findtext("guid") or "").strip()
                 size = (item.findtext("size") or "").strip()
-                items.append(
-                    {
-                        "name": (item.findtext("title") or "").strip(),
-                        "size": int(size) if size.isdigit() else 0,
-                        "link": link,
-                        "id": link.rsplit("=", 1)[-1],
-                    }
-                )
+                torrent_id = link.rsplit("=", 1)[-1]
+                entry: dict[str, Any] = {
+                    "name": (item.findtext("title") or "").strip(),
+                    "size": int(size) if size.isdigit() else 0,
+                    "link": link,
+                    "id": torrent_id,
+                }
+                # Used for cross-seeding. The site requires the passkey, which
+                # cross_seed_url adds at download time: results get logged.
+                if self.passkey and torrent_id.isdigit():
+                    entry["download"] = f"{self.base_url}/download.php?id={torrent_id}"
+                items.append(entry)
             if len(page) < PAGE_SIZE:
                 return items
         return None
+
+    def cross_seed_url(self, download_url: str) -> str:
+        """The .torrent URL with the passkey, only for the site's own HTTPS origin."""
+        target = urlparse(download_url)
+        if target.scheme == "https" and target.netloc == urlparse(self.base_url).netloc:
+            return f"{download_url}&passkey={quote(self.passkey, safe='')}"
+        return download_url
 
     # ── Description ──
 
