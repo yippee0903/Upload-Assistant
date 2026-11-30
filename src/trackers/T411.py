@@ -12,12 +12,12 @@
 #     torrent_base64} or {success: false, error}. torrent_base64 is the
 #     .torrent carrying the user's passkey: it is the one to seed, and the
 #     response must never be printed or stored.
-#     synopsis is the description field of the web form (/upload.php). The
-#     API documents no description at all: sending it there is a guess, to
-#     be confirmed on a real upload. The site renders BBCode and raw HTML
-#     ([hr] excepted), but stops converting newlines as soon as the result
-#     holds a <div>, which [center] and [img] produce. It escapes the URLs of
-#     [url] itself, so they must not contain "&".
+#     synopsis is the description: undocumented for the API, but stored
+#     (confirmed on a real upload). The site renders BBCode and raw HTML
+#     ([hr] and [img=N] excepted), but stops converting newlines as soon as
+#     the result holds a <div>, which [center] and [img] produce; that <div>
+#     also keeps [img] thumbnails from sitting side by side. It escapes the
+#     URLs of [url] itself, so they must not contain "&".
 #   GET  /torznab           search feed (no auth), limit (100 max) and offset.
 #     q is one contiguous substring of the stored title: word order and
 #     separators matter, and titles mix dots and spaces. season/ep are
@@ -61,6 +61,9 @@ FILM_RESOLUTIONS: dict[str, str] = {
     "1080i": "1080p HD",
     "720p": "720p HD",
 }
+
+# URLs safe to place in a BBCode tag or an HTML attribute
+SAFE_URL = re.compile(r"https?://[^\s\[\]\"'<>]+")
 
 # Codec family → its spellings in release names and in meta
 CODEC_FAMILIES: dict[str, str] = {
@@ -309,7 +312,7 @@ class T411(FrenchTrackerMixin):
         year = str(meta.get("year") or "")
         lines = [f"[b][size=18]{esc(f'{title} ({year})' if year else title)}[/size][/b]"]
         poster = f"https://image.tmdb.org/t/p/w500{fr_data['poster_path']}" if fr_data.get("poster_path") else str(meta.get("poster") or "")
-        if re.fullmatch(r"https?://[^\s\[\]\"'<>]+", poster):
+        if SAFE_URL.fullmatch(poster):
             lines.append(f"[img]{poster}[/img]")
 
         credits = fr_data.get("credits") or {}
@@ -348,6 +351,20 @@ class T411(FrenchTrackerMixin):
         lines += ["", header("Informations techniques"), *(f"[b]{label} :[/b] {esc(value)}" for label, value in technical.items() if value)]
         lines += ["", header("Audio"), *map(esc, self._format_audio_bbcode(mi_text, meta) or ["Non spécifié"])]
         lines += ["", header("Sous-titres"), *map(esc, self._format_subtitle_bbcode(mi_text, meta) or ["Aucun"])]
+
+        # Opt-in: thumbnails linked to the full-size image, two per row.
+        if self.config["TRACKERS"][self.tracker].get("include_screenshots", False):
+            thumbs: list[str] = []
+            for image in meta.get(f"{self.tracker}_images_key") or meta.get("image_list") or []:
+                thumb = str(image.get("img_url") or image.get("raw_url") or "")
+                link = str(image.get("web_url") or image.get("raw_url") or "")
+                if SAFE_URL.fullmatch(thumb) and SAFE_URL.fullmatch(link):
+                    thumbs.append(
+                        f'<a href="{html.escape(link)}" target="_blank" rel="noopener noreferrer"><img src="{html.escape(thumb)}" alt="Capture" width="350"></a>'
+                    )
+            if thumbs:
+                lines += ["", header("Captures d'écran"), *(" ".join(thumbs[i : i + 2]) for i in range(0, len(thumbs), 2))]
+
         signature = meta.get("ua_signature", "Created by Upload Assistant")
         lines += ["", f"[i][url=https://github.com/yippee0903/Upload-Assistant]{esc(signature)}[/url][/i]"]
 

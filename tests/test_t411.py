@@ -408,6 +408,37 @@ class TestDescription:
         monkeypatch.setitem(globals(), "FR_DATA", {"overview": "Un synopsis."})
         assert "[img]" not in asyncio.run(_tracker()._build_description({**self.META, "poster": poster}))
 
+    @staticmethod
+    def _image(n: int, query: str = "") -> dict[str, str]:
+        return {"img_url": f"https://img.example/t{n}.png{query}", "raw_url": f"https://img.example/{n}.png", "web_url": f"https://img.example/view/{n}{query}"}
+
+    @staticmethod
+    def _thumb(n: int, query: str = "") -> str:
+        return (
+            f'<a href="https://img.example/view/{n}{query}" target="_blank" rel="noopener noreferrer">'
+            f'<img src="https://img.example/t{n}.png{query}" alt="Capture" width="350"></a>'
+        )
+
+    def test_screenshots_are_opt_in(self) -> None:
+        description = asyncio.run(_tracker()._build_description({**self.META, "image_list": [self._image(1)]}))
+        assert "Captures d'écran" not in description
+        assert "img.example" not in description
+
+    def test_screenshots_are_linked_thumbnails_two_per_row(self) -> None:
+        tracker = _tracker()
+        tracker.config["TRACKERS"]["T411"]["include_screenshots"] = True
+        images = [self._image(1, "?a=1&b=2"), self._image(2), self._image(3)]
+        description = asyncio.run(tracker._build_description({**self.META, "image_list": images}))
+        assert f"{self._thumb(1, '?a=1&amp;b=2')} {self._thumb(2)}<br>\n{self._thumb(3)}<br>\n" in description
+
+    def test_unsafe_screenshots_are_left_out(self) -> None:
+        tracker = _tracker()
+        tracker.config["TRACKERS"]["T411"]["include_screenshots"] = True
+        images = [{**self._image(1), "img_url": 'https://img.example/"x'}, {**self._image(2), "web_url": "javascript:x"}]
+        description = asyncio.run(tracker._build_description({**self.META, "image_list": images}))
+        assert "Captures d'écran" not in description
+        assert "javascript" not in description
+
     def test_without_tmdb_data(self, monkeypatch: Any) -> None:
         monkeypatch.setitem(globals(), "FR_DATA", {})
         description = asyncio.run(_tracker()._build_description({**self.META, "tmdb": 0, "tmdb_id": 0, "imdb_id": 0}))

@@ -960,6 +960,8 @@ config = {
             # t411.org — French tracker (custom API, not UNIT3D)
             # Your passkey, found on your account page ("Mon Compte")
             "passkey": "",
+            # Include screenshots in the upload description (default: False)
+            "include_screenshots": False,
         },
         "THR": {
             # Instead of using the tracker acronym for folder name when sym/hard linking, you can use a custom name
