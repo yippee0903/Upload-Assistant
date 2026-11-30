@@ -205,7 +205,8 @@ class TestUpload:
         header, technical = sent.split("INFORMATIONS TECHNIQUES")
         assert f"RELEASE       : {NAME}\n" in header
         assert "CATÉGORIE     : Films (1080p HD)\n" in header
-        assert "TAILLE TOTALE : 39.1 Ko (40000 octets)\n" in header
+        assert "TAILLE TOTALE : 39.1 Ko\n  FICHIERS      : 1 fichier(s)\n" in header
+        assert "UPLOADER" not in header
         assert PASSKEY not in sent
         assert f"General\nComplete name : {NAME}.mkv\n\nVideo\nFormat : AVC\n\nText\nLanguage : French\n" in technical
         assert "Bon seed à tous !" in technical

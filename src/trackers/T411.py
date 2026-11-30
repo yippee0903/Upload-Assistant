@@ -64,8 +64,8 @@ NFO_TEMPLATE = """\
 =============================================================================
   RELEASE       : {name}
   CATÉGORIE     : {category} ({sub_category})
-  TAILLE TOTALE : {size} ({size_bytes} octets)
-  UPLOADER      : Membre T411
+  TAILLE TOTALE : {size}
+  FICHIERS      : {file_count} fichier(s)
   TRACKER       : {announce_url}
 =============================================================================
                               INFORMATIONS TECHNIQUES
@@ -246,17 +246,17 @@ class T411(FrenchTrackerMixin):
 
     # ── Upload ──
 
-    def _prepare_torrent(self, torrent_path: str) -> tuple[bytes, int]:
+    def _prepare_torrent(self, torrent_path: str) -> tuple[bytes, int, int]:
         """Make our own .torrent match the site rules: not private, and no
         passkey left from a previous run that saved the site's copy here.
-        Returns its bytes and the size of the release."""
+        Returns its bytes, the size of the release and its file count."""
         torrent = Torrent.read(torrent_path)
         torrent.metainfo["info"].pop("private", None)
         torrent.metainfo["announce"] = self.announce_url
         torrent.metainfo.pop("announce-list", None)
         torrent.metainfo["comment"] = ""
         torrent.write(torrent_path, overwrite=True)
-        return torrent.dump(), torrent.size
+        return torrent.dump(), torrent.size, len(torrent.files)
 
     @staticmethod
     def _save_site_torrent(torrent_path: str, encoded: Any) -> bool:
@@ -292,7 +292,7 @@ class T411(FrenchTrackerMixin):
         else:
             await self.common.create_torrent_for_upload(meta, self.tracker, self.source_flag)
         torrent_path = f"{meta['base_dir']}/tmp/{meta['uuid']}/[{self.tracker}].torrent"
-        torrent_bytes, size_bytes = await asyncio.to_thread(self._prepare_torrent, torrent_path)
+        torrent_bytes, size_bytes, file_count = await asyncio.to_thread(self._prepare_torrent, torrent_path)
 
         name = (await self.get_name(meta))["name"]
         category, sub_category = self._get_categories(meta)
@@ -320,7 +320,7 @@ class T411(FrenchTrackerMixin):
                 category=category,
                 sub_category=sub_category,
                 size=size,
-                size_bytes=size_bytes,
+                file_count=file_count,
                 announce_url=self.announce_url,
                 mediainfo=self._patch_mi_filename(nfo_text, name).strip(),
             )
