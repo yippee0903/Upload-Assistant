@@ -384,6 +384,30 @@ class TestDescription:
         assert "Un &lt;b&gt;synopsis&lt;/b&gt; &amp; une suite.<br>\nDeuxième ligne." in description
         assert "<" not in description.replace("<br>\n", "")
 
+    def test_bbcode_in_external_values_stays_text(self, monkeypatch: Any) -> None:
+        tag = '[i]x[/i]"'
+        escaped = "&#91;i&#93;x&#91;/i&#93;&quot;"
+        people = {"crew": [{"job": "Director", "name": f"crew {tag}"}], "cast": [{"name": f"cast {tag}"}]}
+        monkeypatch.setitem(globals(), "FR_DATA", {"overview": f"overview {tag}", "genres": [{"name": f"genre {tag}"}], "credits": people})
+        tracker = _tracker()
+
+        async def fr_title(_meta: Any) -> str:
+            return f"title {tag}"
+
+        monkeypatch.setattr(tracker, "_get_french_title", fr_title)
+        monkeypatch.setattr(tracker, "_format_audio_bbcode", lambda *_args: [f"audio {tag}", "Français [5.1]"])
+        monkeypatch.setattr(tracker, "_format_subtitle_bbcode", lambda *_args: [f"subtitle {tag}"])
+        description = asyncio.run(tracker._build_description({**self.META, "original_title": f"original {tag}", "service": f"service {tag}"}))
+        for label in ("title", "original", "genre", "crew", "cast", "overview", "service", "audio", "subtitle"):
+            assert f"{label} {escaped}" in description, label
+        assert tag not in description
+        assert "Français &#91;5.1&#93;" in description
+
+    @pytest.mark.parametrize("poster", ["javascript:x", "https://image.example/a.jpg[/img]", 'https://image.example/a.jpg"x', "https://image.example/a b.jpg"])
+    def test_unsafe_poster_url_is_left_out(self, monkeypatch: Any, poster: str) -> None:
+        monkeypatch.setitem(globals(), "FR_DATA", {"overview": "Un synopsis."})
+        assert "[img]" not in asyncio.run(_tracker()._build_description({**self.META, "poster": poster}))
+
     def test_without_tmdb_data(self, monkeypatch: Any) -> None:
         monkeypatch.setitem(globals(), "FR_DATA", {})
         description = asyncio.run(_tracker()._build_description({**self.META, "tmdb": 0, "tmdb_id": 0, "imdb_id": 0}))

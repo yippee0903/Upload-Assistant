@@ -291,6 +291,11 @@ class T411(FrenchTrackerMixin):
     async def _build_description(self, meta: Meta) -> str:
         """Centered French fiche. The full MediaInfo is in the NFO, not here."""
 
+        def esc(value: Any) -> str:
+            # The site renders both raw HTML and BBCode: every value that is
+            # not our own markup goes through here.
+            return html.escape(str(value)).replace("[", "&#91;").replace("]", "&#93;")
+
         def header(label: str) -> str:
             return f"[b][color=#3d85c6]━━━ {label} ━━━[/color][/b]"
 
@@ -302,9 +307,9 @@ class T411(FrenchTrackerMixin):
 
         title = await self._get_french_title(meta) or str(meta.get("title") or "")
         year = str(meta.get("year") or "")
-        lines = [f"[b][size=18]{title}{f' ({year})' if year else ''}[/size][/b]"]
+        lines = [f"[b][size=18]{esc(f'{title} ({year})' if year else title)}[/size][/b]"]
         poster = f"https://image.tmdb.org/t/p/w500{fr_data['poster_path']}" if fr_data.get("poster_path") else str(meta.get("poster") or "")
-        if poster:
+        if re.fullmatch(r"https?://[^\s\[\]\"'<>]+", poster):
             lines.append(f"[img]{poster}[/img]")
 
         credits = fr_data.get("credits") or {}
@@ -324,14 +329,14 @@ class T411(FrenchTrackerMixin):
         if imdb_id:
             links.append(f"[url=https://www.imdb.com/title/{imdb_id}/]IMDb[/url]")
         if meta.get("tmdb_id"):
-            links.append(f"[url=https://www.themoviedb.org/{'tv' if is_tv else 'movie'}/{meta['tmdb_id']}]TMDB[/url]")
-        info_lines = [f"[b]{label} :[/b] {value}" for label, value in info.items() if value]
+            links.append(f"[url=https://www.themoviedb.org/{'tv' if is_tv else 'movie'}/{int(meta['tmdb_id'])}]TMDB[/url]")
+        info_lines = [f"[b]{label} :[/b] {esc(value)}" for label, value in info.items() if value]
         if links:
             info_lines.append(" | ".join(links))
         if info_lines:
             lines += ["", header("Informations"), *info_lines]
 
-        lines += ["", header("Synopsis"), await self.french_synopsis(meta, fr_data) or "Aucun synopsis disponible."]
+        lines += ["", header("Synopsis"), esc(await self.french_synopsis(meta, fr_data) or "Aucun synopsis disponible.")]
 
         technical = {
             "Type": self._get_type_label(meta),
@@ -340,16 +345,14 @@ class T411(FrenchTrackerMixin):
             "Codec vidéo": re.sub(r"H\.(26[45])", r"H\1", str(meta.get("video_encode") or meta.get("video_codec") or "")),
             "HDR": self._format_hdr_dv_bbcode(meta),
         }
-        lines += ["", header("Informations techniques"), *(f"[b]{label} :[/b] {value}" for label, value in technical.items() if value)]
-        lines += ["", header("Audio"), *(self._format_audio_bbcode(mi_text, meta) or ["Non spécifié"])]
-        lines += ["", header("Sous-titres"), *(self._format_subtitle_bbcode(mi_text, meta) or ["Aucun"])]
+        lines += ["", header("Informations techniques"), *(f"[b]{label} :[/b] {esc(value)}" for label, value in technical.items() if value)]
+        lines += ["", header("Audio"), *map(esc, self._format_audio_bbcode(mi_text, meta) or ["Non spécifié"])]
+        lines += ["", header("Sous-titres"), *map(esc, self._format_subtitle_bbcode(mi_text, meta) or ["Aucun"])]
         signature = meta.get("ua_signature", "Created by Upload Assistant")
-        lines += ["", f"[i][url=https://github.com/yippee0903/Upload-Assistant]{signature}[/url][/i]"]
+        lines += ["", f"[i][url=https://github.com/yippee0903/Upload-Assistant]{esc(signature)}[/url][/i]"]
 
-        # Raw HTML is rendered: escape everything (BBCode tags are unaffected),
-        # then add the line breaks the site won't.
-        text = html.escape("\n".join(lines), quote=False)
-        return "[center]" + "<br>\n".join(text.splitlines()) + "[/center]"
+        # Add the line breaks the site won't.
+        return "[center]" + "<br>\n".join("\n".join(lines).splitlines()) + "[/center]"
 
     # ── Upload ──
 
