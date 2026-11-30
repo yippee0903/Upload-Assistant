@@ -18,8 +18,28 @@ PASSKEY = "secret-passkey"
 NAME = "Some.Movie.2024.MULTi.VFF.1080p.WEB.H264-GRP"
 
 
+FR_DATA: dict[str, Any] = {
+    "poster_path": "/fr.jpg",
+    "overview": "Un <b>synopsis</b> & une suite.\nDeuxième ligne.",
+    "genres": [{"name": "Drame"}],
+    "release_date": "2024-05-01",
+    "runtime": 95,
+    "credits": {"crew": [{"job": "Director", "name": "Jane Doe"}], "cast": [{"name": "John Doe"}]},
+}
+
+
 def _tracker() -> T411:
-    return T411({"TRACKERS": {"T411": {"passkey": PASSKEY}}, "DEFAULT": {"tmdb_api": "fake"}})
+    tracker = T411({"TRACKERS": {"T411": {"passkey": PASSKEY}}, "DEFAULT": {"tmdb_api": "fake"}})
+
+    async def localized(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return FR_DATA
+
+    async def fr_title(_meta: Any) -> str:
+        return "Un Film"
+
+    tracker.tmdb_manager.get_tmdb_localized_data = localized  # type: ignore[method-assign]
+    tracker._get_french_title = fr_title  # type: ignore[method-assign]
+    return tracker
 
 
 def _feed(*names: str, start: int = 1) -> str:
@@ -175,6 +195,7 @@ class TestUpload:
             "category": "MOVIE",
             "resolution": "1080p",
             "imdb_id": 1234567,
+            "tmdb": 42,
             "poster": "https://image.example/p.jpg",
             "debug": debug,
             "tracker_status": {"T411": {}},
@@ -275,7 +296,7 @@ class TestUpload:
 
         _mock_http(monkeypatch, handler)
         monkeypatch.setattr(tracker, "get_name", get_name)
-        meta = {"base_dir": str(tmp_path), "uuid": "uuid", "path": str(release), "category": "MOVIE", "resolution": "1080p", "tracker_status": {"T411": {}}}
+        meta = {"base_dir": str(tmp_path), "uuid": "uuid", "path": str(release), "category": "MOVIE", "resolution": "1080p", "tmdb": 42, "tracker_status": {"T411": {}}}
         assert asyncio.run(tracker.upload(meta, "")) is True
 
         assert sent[0].dump() in bodies[0]
@@ -285,6 +306,18 @@ class TestUpload:
         assert "FICHIERS      : 2 fichier(s)" in bodies[0].decode(errors="ignore")
         assert b"original release nfo" not in bodies[0]
         assert {f.name for f in Torrent.read(work_dir / "[T411].torrent").files} == {"movie.mkv", "release.nfo"}
+
+    def test_description_is_sent_and_saved(self, monkeypatch: Any, tmp_path: Path) -> None:
+        bodies: list[bytes] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(request.read())
+            return httpx.Response(200, json={"success": True, "id": 42})
+
+        self._upload(monkeypatch, tmp_path, handler)
+        sent = bodies[0].split(b'name="synopsis"\r\n\r\n')[1].split(b"\r\n--")[0].decode()
+        assert "Un &lt;b&gt;synopsis" in sent
+        assert (tmp_path / "tmp" / "uuid" / "[T411]DESCRIPTION.txt").read_text(encoding="utf-8") == sent
 
     def test_site_error_is_reported_without_the_response(self, monkeypatch: Any, tmp_path: Path) -> None:
         payload = {"success": False, "error": "Doublon", "torrent_base64": PASSKEY}
@@ -311,6 +344,52 @@ class TestUpload:
         uploaded, _, torrent_path = self._upload(monkeypatch, tmp_path, handler, debug=True)
         assert uploaded is True
         assert not Torrent.read(torrent_path).private
+
+
+class TestDescription:
+    META: dict[str, Any] = {
+        "category": "MOVIE",
+        "title": "Some Movie",
+        "year": "2024",
+        "tmdb": 42,
+        "tmdb_id": 42,
+        "imdb_id": 1234567,
+        "type": "WEBDL",
+        "resolution": "1080p",
+        "video_encode": "H.264",
+        "base_dir": "/nonexistent",
+        "uuid": "uuid",
+    }
+
+    def test_french_fiche(self) -> None:
+        description = asyncio.run(_tracker()._build_description(dict(self.META)))
+        for value in (
+            "Un Film (2024)",
+            "[img]https://image.tmdb.org/t/p/w500/fr.jpg[/img]",
+            "Drame",
+            "1h35",
+            "Jane Doe",
+            "John Doe",
+            "[url=https://www.imdb.com/title/tt1234567/]IMDb[/url]",
+            "[url=https://www.themoviedb.org/movie/42]TMDB[/url]",
+            "1080p",
+            "H264",
+        ):
+            assert value in description, value
+
+    def test_line_breaks_are_explicit_and_text_is_escaped(self) -> None:
+        # The site stops converting newlines once [center] or [img] is used,
+        # and renders raw HTML.
+        description = asyncio.run(_tracker()._build_description(dict(self.META)))
+        assert "Un &lt;b&gt;synopsis&lt;/b&gt; &amp; une suite.<br>\nDeuxième ligne." in description
+        assert "<" not in description.replace("<br>\n", "")
+
+    def test_without_tmdb_data(self, monkeypatch: Any) -> None:
+        monkeypatch.setitem(globals(), "FR_DATA", {})
+        description = asyncio.run(_tracker()._build_description({**self.META, "tmdb": 0, "tmdb_id": 0, "imdb_id": 0}))
+        assert "Aucun synopsis disponible." in description
+        assert "themoviedb.org" not in description
+        assert "[img]" not in description
 
 
 def test_t411_is_registered() -> None:

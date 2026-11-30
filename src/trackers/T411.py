@@ -7,12 +7,17 @@
 #   POST /api_upload.php    multipart upload:
 #     required: passkey, name, category and sub_category (display names),
 #               nfo_text, torrent_file
-#     optional: poster_url, imdb_id (tt0000000)
+#     optional: poster_url, imdb_id (tt0000000), synopsis (see below)
 #     answers {success, id, details_url, download_url, torrent_filename,
 #     torrent_base64} or {success: false, error}. torrent_base64 is the
 #     .torrent carrying the user's passkey: it is the one to seed, and the
 #     response must never be printed or stored.
-#     There is no description field.
+#     synopsis is the description field of the web form (/upload.php). The
+#     API documents no description at all: sending it there is a guess, to
+#     be confirmed on a real upload. The site renders BBCode and raw HTML
+#     ([hr] excepted), but stops converting newlines as soon as the result
+#     holds a <div>, which [center] and [img] produce. It escapes the URLs of
+#     [url] itself, so they must not contain "&".
 #   GET  /torznab           search feed (no auth), limit (100 max) and offset.
 #     q is one contiguous substring of the stored title: word order and
 #     separators matter, and titles mix dots and spaces. season/ep are
@@ -25,6 +30,7 @@
 import asyncio
 import base64
 import binascii
+import html
 import os
 import re
 from typing import Any, Optional
@@ -109,7 +115,7 @@ class T411(FrenchTrackerMixin):
         self.banned_groups: list[Any] = []
 
     async def edit_desc(self, _meta: Meta) -> None:
-        # Hook required by trackerhandle; the API has no description field.
+        # Hook required by trackerhandle; the description is built at upload time.
         return None
 
     # ── Category ──
@@ -280,6 +286,71 @@ class T411(FrenchTrackerMixin):
                 return items
         return None
 
+    # ── Description ──
+
+    async def _build_description(self, meta: Meta) -> str:
+        """Centered French fiche. The full MediaInfo is in the NFO, not here."""
+
+        def header(label: str) -> str:
+            return f"[b][color=#3d85c6]━━━ {label} ━━━[/color][/b]"
+
+        fr_data: dict[str, Any] = {}
+        if meta.get("tmdb"):
+            fr_data = await self.tmdb_manager.get_tmdb_localized_data(meta, data_type="main", language="fr", append_to_response="credits") or {}
+        mi_text = await self._get_mediainfo_text(meta)
+        is_tv = meta.get("category") == "TV"
+
+        title = await self._get_french_title(meta) or str(meta.get("title") or "")
+        year = str(meta.get("year") or "")
+        lines = [f"[b][size=18]{title}{f' ({year})' if year else ''}[/size][/b]"]
+        poster = f"https://image.tmdb.org/t/p/w500{fr_data['poster_path']}" if fr_data.get("poster_path") else str(meta.get("poster") or "")
+        if poster:
+            lines.append(f"[img]{poster}[/img]")
+
+        credits = fr_data.get("credits") or {}
+        release_date = str(fr_data.get("release_date") or fr_data.get("first_air_date") or "")
+        runtime = int(fr_data.get("runtime") or meta.get("runtime") or 0)
+        original_title = str(meta.get("original_title") or meta.get("title") or "")
+        info = {
+            "Titre original": original_title if original_title != title else "",
+            "Genres": ", ".join(g["name"] for g in fr_data.get("genres") or []),
+            "Date de sortie": self._format_french_date(release_date) if release_date else "",
+            "Durée": f"{runtime // 60}h{runtime % 60:02d}" if runtime >= 60 else f"{runtime} min" if runtime else "",
+            "Réalisation": ", ".join(p["name"] for p in credits.get("crew") or [] if p.get("job") == "Director"),
+            "Acteurs": ", ".join(p["name"] for p in (credits.get("cast") or [])[:5]),
+        }
+        links: list[str] = []
+        imdb_id = self._imdb_id(meta)
+        if imdb_id:
+            links.append(f"[url=https://www.imdb.com/title/{imdb_id}/]IMDb[/url]")
+        if meta.get("tmdb_id"):
+            links.append(f"[url=https://www.themoviedb.org/{'tv' if is_tv else 'movie'}/{meta['tmdb_id']}]TMDB[/url]")
+        info_lines = [f"[b]{label} :[/b] {value}" for label, value in info.items() if value]
+        if links:
+            info_lines.append(" | ".join(links))
+        if info_lines:
+            lines += ["", header("Informations"), *info_lines]
+
+        lines += ["", header("Synopsis"), await self.french_synopsis(meta, fr_data) or "Aucun synopsis disponible."]
+
+        technical = {
+            "Type": self._get_type_label(meta),
+            "Source": meta.get("service") or meta.get("source"),
+            "Résolution": meta.get("resolution"),
+            "Codec vidéo": re.sub(r"H\.(26[45])", r"H\1", str(meta.get("video_encode") or meta.get("video_codec") or "")),
+            "HDR": self._format_hdr_dv_bbcode(meta),
+        }
+        lines += ["", header("Informations techniques"), *(f"[b]{label} :[/b] {value}" for label, value in technical.items() if value)]
+        lines += ["", header("Audio"), *(self._format_audio_bbcode(mi_text, meta) or ["Non spécifié"])]
+        lines += ["", header("Sous-titres"), *(self._format_subtitle_bbcode(mi_text, meta) or ["Aucun"])]
+        signature = meta.get("ua_signature", "Created by Upload Assistant")
+        lines += ["", f"[i][url=https://github.com/yippee0903/Upload-Assistant]{signature}[/url][/i]"]
+
+        # Raw HTML is rendered: escape everything (BBCode tags are unaffected),
+        # then add the line breaks the site won't.
+        text = html.escape("\n".join(lines), quote=False)
+        return "[center]" + "<br>\n".join(text.splitlines()) + "[/center]"
+
     # ── Upload ──
 
     def _prepare_torrent(self, torrent_path: str) -> tuple[bytes, int, int]:
@@ -356,7 +427,12 @@ class T411(FrenchTrackerMixin):
             mediainfo=self._patch_mi_filename(mediainfo, name).strip(),
         )
 
-        data = {"name": name, "category": category, "sub_category": sub_category, "nfo_text": nfo_text}
+        description = await self._build_description(meta)
+        # Saved so it can be reviewed, or pasted on the site by hand.
+        async with aiofiles.open(f"{meta['base_dir']}/tmp/{meta['uuid']}/[{self.tracker}]DESCRIPTION.txt", "w", encoding="utf-8") as f:
+            await f.write(description)
+
+        data = {"name": name, "category": category, "sub_category": sub_category, "nfo_text": nfo_text, "synopsis": description}
         if meta.get("poster"):
             data["poster_url"] = str(meta["poster"])
         imdb_id = self._imdb_id(meta)
@@ -366,7 +442,7 @@ class T411(FrenchTrackerMixin):
         if meta.get("debug"):
             console.print(f"[cyan]{self.tracker} Debug — request data:[/cyan]")
             for key, value in data.items():
-                console.print(f"  {key}: {f'{len(value)} characters' if key == 'nfo_text' else value}", markup=False)
+                console.print(f"  {key}: {f'{len(value)} characters' if key in ('nfo_text', 'synopsis') else value}", markup=False)
             status["status_message"] = "Debug mode, not uploaded."
             return True
 
