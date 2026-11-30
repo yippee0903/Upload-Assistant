@@ -812,6 +812,7 @@ def bloated_check(meta: Meta, audio_languages: Union[Sequence[str], str], is_eng
         "SAM",
         "SHRI",
         "SP",
+        "T411",
         "TL",
         "TOS",
         "V3X",

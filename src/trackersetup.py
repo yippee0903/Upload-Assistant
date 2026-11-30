@@ -76,6 +76,7 @@ from src.trackers.SN import SN
 from src.trackers.SP import SP
 from src.trackers.SPD import SPD
 from src.trackers.STC import STC
+from src.trackers.T411 import T411
 from src.trackers.THR import THR
 from src.trackers.TIK import TIK
 from src.trackers.TL import TL
@@ -1412,6 +1413,7 @@ tracker_class_map: dict[str, type[Any]] = {
     "SP": SP,
     "SPD": SPD,
     "STC": STC,
+    "T411": T411,
     "THR": THR,
     "TIK": TIK,
     "TL": TL,
@@ -1472,7 +1474,7 @@ api_trackers = {
 # Trackers with a custom (non-UNIT3D) JSON/REST API.
 # Upload flow: same tracker_class.upload() entry point as api_trackers, but no mod-queue/draft handling;
 # descriptions built via tracker_class.edit_desc(). Some entries have tracker-specific quirks (e.g. SN rate-limit delay).
-other_api_trackers = {"ANT", "BHDTV", "C411", "DC", "DRAU", "GPW", "NBL", "RTF", "SN", "SPD", "TL", "TVC", "V3X"}
+other_api_trackers = {"ANT", "BHDTV", "C411", "DC", "DRAU", "GPW", "NBL", "RTF", "SN", "SPD", "T411", "TL", "TVC", "V3X"}
 
 # Trackers without a public API: upload is performed via HTTP form/scraping.
 # Upload flow: tracker_class.upload() handles web requests directly; no API key negotiation.

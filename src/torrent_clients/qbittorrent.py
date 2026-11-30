@@ -2206,6 +2206,7 @@ async def match_tracker_url(tracker_urls: list[str], meta: dict[str, Any]) -> No
         "sp": ["https://seedpool.org"],
         "spd": ["ramjet.speedapp.io", "ramjet.speedapp.to", "ramjet.speedappio.org"],
         "stc": ["https://skipthecommercials.xyz"],
+        "t411": ["t411.org"],
         "thr": ["torrenthr"],
         "tik": ["cinematik.net"],
         "tl": ["tracker.tleechreload", "tracker.torrentleech"],
