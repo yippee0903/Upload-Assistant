@@ -56,6 +56,14 @@ FILM_RESOLUTIONS: dict[str, str] = {
     "720p": "720p HD",
 }
 
+# Codec family → its spellings in release names and in meta
+CODEC_FAMILIES: dict[str, str] = {
+    "AVC": r"[hx][ .]?264|avc",
+    "HEVC": r"[hx][ .]?265|hevc",
+    "AV1": r"av1",
+    "VC-1": r"vc-?1",
+}
+
 # Layout of the site's own uploader script, for releases without an NFO.
 NFO_TEMPLATE = """\
 =============================================================================
@@ -137,6 +145,25 @@ class T411(FrenchTrackerMixin):
         digits = re.sub(r"^tt", "", str(meta.get("imdb_id") or ""), flags=re.IGNORECASE)
         return f"tt{digits.zfill(7)}" if digits.isdigit() and int(digits) > 0 else ""
 
+    @staticmethod
+    def _codec_family(text: str) -> str:
+        return next((family for family, spelling in CODEC_FAMILIES.items() if re.search(rf"(?<![a-z0-9])(?:{spelling})(?![a-z0-9])", text, re.IGNORECASE)), "")
+
+    @staticmethod
+    def _title_parts(name: str, year: str, is_tv: bool) -> list[str]:
+        """What precedes the year (movies) or the season (series) in a release
+        name; empty when it has neither. A series title is also given without
+        its trailing year, which may belong to the title or not."""
+        if not is_tv:
+            # Last occurrence: the title itself may hold the same number.
+            matches = list(re.finditer(rf"(?<!\d){re.escape(year)}(?!\d)", name)) if year else []
+            return [name[: matches[-1].start()]] if matches else []
+        season = re.search(r"(?<![a-z0-9])s\d{1,4}(?=e\d|[^a-z0-9]|$)", name, re.IGNORECASE)
+        if not season:
+            return []
+        title = name[: season.start()]
+        return [title, re.sub(r"[\W_]+(?:19|20)\d{2}[\W_]*$", "", title)]
+
     async def search_existing(self, meta: Meta, _disctype: Any = None) -> list[dict[str, Any]]:
         dupes: list[dict[str, Any]] = []
         if not await self.get_additional_checks(meta):
@@ -150,13 +177,16 @@ class T411(FrenchTrackerMixin):
         debug = bool(meta.get("debug"))
 
         def _normalize(s: str) -> str:
-            return re.sub(r"[^a-z0-9]", "", unidecode(s).lower())
+            return "".join(w for w in re.findall(r"[a-z0-9]+", unidecode(s).lower()) if w not in ("and", "et"))
+
+        # Releases of our group usually share our own file's title.
+        titles = [title, fr_title, *self._title_parts(str(meta.get("uuid") or ""), year, is_tv)]
 
         # q is a literal substring: query each title as is, space-separated
         # and dot-separated. Not every entry has an IMDb id, so the id lookup
         # adds to the title queries instead of replacing them.
         queries: list[str] = []
-        for t in (title, fr_title):
+        for t in titles:
             words = re.sub(r"[^a-zA-Z0-9 ]", " ", unidecode(t)).split()
             for q in (t.strip(), " ".join(words), ".".join(words)):
                 if q and q.lower() not in (seen.lower() for seen in queries):
@@ -166,10 +196,12 @@ class T411(FrenchTrackerMixin):
         if imdb_id and not is_tv:
             searches.insert(0, {"t": "movie", "imdbid": imdb_id})
 
-        titles_norm = [n for n in (_normalize(title), _normalize(fr_title)) if n]
-        group_norm = _normalize(self._get_release_group(meta))
+        titles_norm = {_normalize(t) for t in titles} - {""}
+        group = self._get_release_group(meta)
+        group_re = re.compile(rf"(?<![a-z0-9]){re.escape(group)}(?![a-z0-9])", re.IGNORECASE)
+        codec = self._codec_family(str(meta.get("video_encode") or "")) or self._codec_family(str(meta.get("video_codec") or ""))
         # A VOSTFR/VO upload must be blocked by an equivalent French-audio
-        # release from ANY group, so the group filter must keep those.
+        # release from ANY group or codec, so those filters must keep it.
         upload_audio = await self._build_audio_string(meta)
         upload_level = max((self._extract_french_lang_tag(part)[1] for part in upload_audio.split(".")), default=0)
         upload_lacks_french_audio = upload_level < FRENCH_AUDIO_THRESHOLD
@@ -189,16 +221,20 @@ class T411(FrenchTrackerMixin):
                 name = item["name"]
                 if item["link"] in seen_links:
                     continue
-                name_norm = _normalize(name)
                 reason = ""
-                if "imdbid" not in search and not any(t in name_norm for t in titles_norm):
-                    reason = "title"
-                elif "imdbid" not in search and not is_tv and year and year not in name:
-                    reason = "year"
-                elif group_norm and group_norm not in name_norm:
-                    _, existing_level = self._extract_french_lang_tag(name)
-                    if not (upload_lacks_french_audio and existing_level >= FRENCH_AUDIO_THRESHOLD):
+                # The generic dupe filter compares neither the work nor the
+                # codec. Equality, not containment: a longer title is another
+                # work. An IMDb result is the right work whatever its title.
+                if "imdbid" not in search and not any(_normalize(t) in titles_norm for t in self._title_parts(name, year, is_tv)):
+                    reason = "title or year"
+                else:
+                    name_codec = self._codec_family(name)
+                    if group and not group_re.search(name):
                         reason = "group"
+                    elif codec and name_codec and codec != name_codec:
+                        reason = "codec"
+                    if reason and upload_lacks_french_audio and self._extract_french_lang_tag(name)[1] >= FRENCH_AUDIO_THRESHOLD:
+                        reason = ""
                 if reason:
                     if debug:
                         console.print(f"[dim]{self.tracker} dupe skip ({reason} mismatch): {name}[/dim]")

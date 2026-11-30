@@ -94,6 +94,43 @@ class TestSearchExisting:
             {"name": NAME, "size": 1000, "link": "https://t411.org/details.php?id=2", "id": "2"},
         ]
 
+    @pytest.mark.parametrize(
+        ("name", "overrides", "kept"),
+        [
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-GRP", {}, True),
+            ("Un Film (2024) MULTi VFF 1080p BluRay x264 - GRP.mkv", {}, True),
+            # The title inside a longer one: another work.
+            ("Story.of.Some.Movie.2024.MULTi.1080p.WEB.H264-GRP", {}, False),
+            ("Some.Movie.Returns.2024.MULTi.1080p.WEB.H264-GRP", {}, False),
+            # A year inside the title.
+            ("Some.Movie.2049.2024.MULTi.1080p.WEB.H264-GRP", {"title": "Some Movie 2049"}, True),
+            ("2024.2024.MULTi.1080p.WEB.H264-GRP", {"title": "2024"}, True),
+            # The title of our own file counts too.
+            ("Working.Title.2024.MULTi.1080p.WEB.H264-GRP", {"uuid": "Working.Title.2024.1080p.WEB.H264-GRP.mkv"}, True),
+            ("Some.Movie.And.Co.2024.MULTi.1080p.WEB.H264-GRP", {"title": "Some Movie & Co"}, True),
+            # Series, with or without a year.
+            ("Some.Movie.S01.MULTi.1080p.WEB.H264-GRP", {"category": "TV"}, True),
+            ("Some.Movie.2020.S01E02.MULTi.1080p.WEB.H264-GRP", {"category": "TV"}, True),
+            ("Some.Movie.Stories.S01.MULTi.1080p.WEB.H264-GRP", {"category": "TV"}, False),
+            # Codec families: spellings agree, an unknown one is kept.
+            ("Some.Movie.2024.MULTi.1080p.WEB.x264-GRP", {"video_encode": "H.264"}, True),
+            ("Some.Movie.2024.MULTi.1080p.WEB.AV1-GRP", {"video_encode": "H.264"}, False),
+            ("Some.Movie.2024.MULTi.1080p.WEB.HEVC-GRP", {"video_encode": "x265"}, True),
+            ("Some.Movie.2024.MULTi.1080p.WEB-GRP", {"video_encode": "H.264"}, True),
+            # The group is a whole word.
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-GRPX", {}, False),
+        ],
+    )
+    def test_match_precision(self, monkeypatch: Any, name: str, overrides: dict[str, Any], kept: bool) -> None:
+        dupes, _ = self._search(monkeypatch, lambda _request: httpx.Response(200, text=_feed(name)), **{"imdb_id": 0, **overrides})
+        assert [d["name"] for d in dupes] == ([name] if kept else [])
+
+    def test_codec_also_applies_to_imdb_results(self, monkeypatch: Any) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=_feed("Autre.Titre.2024.MULTi.1080p.WEB.AV1-GRP") if "imdbid" in request.url.params else _feed())
+
+        assert self._search(monkeypatch, handler, video_encode="H.264")[0] == []
+
     def test_reads_every_page(self, monkeypatch: Any) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.params["offset"] == "0":
