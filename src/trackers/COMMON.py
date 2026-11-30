@@ -290,6 +290,8 @@ class COMMON:
                 raw_announce = self.config["TRACKERS"][tracker].get("announce_url")
                 new_torrent.metainfo["announce"] = str(raw_announce).strip() if raw_announce else "https://fake.tracker"
             new_torrent.metainfo["info"]["source"] = source_flag
+            # The source may be a non-private tracker's torrent.
+            new_torrent.private = True
             if "created by" in new_torrent.metainfo:
                 created_by = str(new_torrent.metainfo["created by"])
                 if "mkbrr" in created_by.lower():

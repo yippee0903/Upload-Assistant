@@ -199,6 +199,8 @@ class FrenchNfoMixin:
         patched.metainfo["info"]["files"] = list(old_files) + nfo_entries
         patched.metainfo["info"]["pieces"] = final_pieces
         patched.metainfo["info"]["source"] = source_flag
+        # The source may be a non-private tracker's torrent.
+        patched.private = True
         patched.metainfo["comment"] = ""
         patched.metainfo["announce"] = announce_url
 
