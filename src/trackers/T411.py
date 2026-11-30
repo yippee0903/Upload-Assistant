@@ -352,7 +352,8 @@ class T411(FrenchTrackerMixin):
         lines += ["", header("Audio"), *map(esc, self._format_audio_bbcode(mi_text, meta) or ["Non spécifié"])]
         lines += ["", header("Sous-titres"), *map(esc, self._format_subtitle_bbcode(mi_text, meta) or ["Aucun"])]
 
-        # Opt-in: thumbnails linked to the full-size image, two per row.
+        # Opt-in: thumbnails linked to the full-size image, two per row. The
+        # width is relative so that two fit whatever the column width.
         if self.config["TRACKERS"][self.tracker].get("include_screenshots", False):
             thumbs: list[str] = []
             for image in meta.get(f"{self.tracker}_images_key") or meta.get("image_list") or []:
@@ -360,7 +361,8 @@ class T411(FrenchTrackerMixin):
                 link = str(image.get("web_url") or image.get("raw_url") or "")
                 if SAFE_URL.fullmatch(thumb) and SAFE_URL.fullmatch(link):
                     thumbs.append(
-                        f'<a href="{html.escape(link)}" target="_blank" rel="noopener noreferrer"><img src="{html.escape(thumb)}" alt="Capture" width="350"></a>'
+                        f'<a href="{html.escape(link)}" target="_blank" rel="noopener noreferrer">'
+                        f'<img src="{html.escape(thumb)}" alt="Capture" style="width: 45%; max-width: 350px;"></a>'
                     )
             if thumbs:
                 lines += ["", header("Captures d'écran"), *(" ".join(thumbs[i : i + 2]) for i in range(0, len(thumbs), 2))]

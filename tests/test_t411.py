@@ -416,7 +416,7 @@ class TestDescription:
     def _thumb(n: int, query: str = "") -> str:
         return (
             f'<a href="https://img.example/view/{n}{query}" target="_blank" rel="noopener noreferrer">'
-            f'<img src="https://img.example/t{n}.png{query}" alt="Capture" width="350"></a>'
+            f'<img src="https://img.example/t{n}.png{query}" alt="Capture" style="width: 45%; max-width: 350px;"></a>'
         )
 
     def test_screenshots_are_opt_in(self) -> None:
