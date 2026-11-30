@@ -36,7 +36,7 @@ from torf import TorfError, Torrent
 from unidecode import unidecode
 
 from src.console import console
-from src.nfo_generator import decode_nfo, is_multi_episode_nfo
+from src.nfo_generator import decode_nfo
 from src.tmdb import TmdbManager
 from src.trackers.COMMON import COMMON
 from src.trackers.FRENCH import _FRENCH_AUDIO_THRESHOLD as FRENCH_AUDIO_THRESHOLD
@@ -64,7 +64,7 @@ CODEC_FAMILIES: dict[str, str] = {
     "VC-1": r"vc-?1",
 }
 
-# Layout of the site's own uploader script, for releases without an NFO.
+# NFO layout of the site's own uploader script.
 NFO_TEMPLATE = """\
 =============================================================================
                        T 4 1 1   R É T R O   2 0 2 6
@@ -322,8 +322,7 @@ class T411(FrenchTrackerMixin):
 
         # Embed the release NFO in the .torrent when one exists, like the
         # other French trackers.
-        nfo_files = self._get_nfo_files(meta)
-        if nfo_files:
+        if self._get_nfo_files(meta):
             await self._recreated_torrent_if_nfo(meta, self.common, self.config, self.tracker, self.source_flag)
         else:
             await self.common.create_torrent_for_upload(meta, self.tracker, self.source_flag)
@@ -333,33 +332,29 @@ class T411(FrenchTrackerMixin):
         name = (await self.get_name(meta))["name"]
         category, sub_category = self._get_categories(meta)
 
-        # The original release NFO, untouched, when there is one (a
-        # multi-episode MediaInfo concatenation is too long for the field);
-        # otherwise the site's template around the full MediaInfo, patched to
-        # the tracker release name.
-        usable_nfo = bool(nfo_files) and not await is_multi_episode_nfo(nfo_files[0])
-        nfo_path = nfo_files[0] if usable_nfo else await self._get_or_generate_mediainfo_as_nfo(meta)
-        if not nfo_path:
-            status["status_message"] = "data error: no NFO or MediaInfo to send"
+        # Always the site's template around the full MediaInfo, patched to the
+        # tracker release name; a release NFO only goes in the torrent.
+        mediainfo_path = await self._get_or_generate_mediainfo_as_nfo(meta)
+        if not mediainfo_path:
+            status["status_message"] = "data error: no MediaInfo to send"
             return False
-        async with aiofiles.open(nfo_path, "rb") as f:
-            nfo_text = decode_nfo(await f.read())
-        if not usable_nfo:
-            if size_bytes >= 1024**3:
-                size = f"{round(size_bytes / 1024**3, 2)} Go"
-            elif size_bytes >= 1024**2:
-                size = f"{round(size_bytes / 1024**2, 2)} Mo"
-            else:
-                size = f"{round(size_bytes / 1024, 1)} Ko"
-            nfo_text = NFO_TEMPLATE.format(
-                name=name,
-                category=category,
-                sub_category=sub_category,
-                size=size,
-                file_count=file_count,
-                announce_url=self.announce_url,
-                mediainfo=self._patch_mi_filename(nfo_text, name).strip(),
-            )
+        async with aiofiles.open(mediainfo_path, "rb") as f:
+            mediainfo = decode_nfo(await f.read())
+        if size_bytes >= 1024**3:
+            size = f"{round(size_bytes / 1024**3, 2)} Go"
+        elif size_bytes >= 1024**2:
+            size = f"{round(size_bytes / 1024**2, 2)} Mo"
+        else:
+            size = f"{round(size_bytes / 1024, 1)} Ko"
+        nfo_text = NFO_TEMPLATE.format(
+            name=name,
+            category=category,
+            sub_category=sub_category,
+            size=size,
+            file_count=file_count,
+            announce_url=self.announce_url,
+            mediainfo=self._patch_mi_filename(mediainfo, name).strip(),
+        )
 
         data = {"name": name, "category": category, "sub_category": sub_category, "nfo_text": nfo_text}
         if meta.get("poster"):

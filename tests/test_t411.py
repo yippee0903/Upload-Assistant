@@ -234,11 +234,10 @@ class TestUpload:
         assert self._upload(monkeypatch, tmp_path, handler, nfo=nfo)[0] is True
         return bodies[0].split(b'name="nfo_text"\r\n\r\n')[1].split(b"\r\n--")[0].decode()
 
-    def test_original_nfo_is_sent_untouched(self, monkeypatch: Any, tmp_path: Path) -> None:
-        assert self._sent_nfo(monkeypatch, tmp_path, nfo="original release nfo") == "original release nfo"
-
-    def test_without_nfo_the_site_template_holds_the_full_mediainfo(self, monkeypatch: Any, tmp_path: Path) -> None:
-        sent = self._sent_nfo(monkeypatch, tmp_path)
+    @pytest.mark.parametrize("release_nfo", ["", "original release nfo"])
+    def test_nfo_is_always_the_site_template_with_the_full_mediainfo(self, monkeypatch: Any, tmp_path: Path, release_nfo: str) -> None:
+        sent = self._sent_nfo(monkeypatch, tmp_path, nfo=release_nfo)
+        assert "original release nfo" not in sent
         header, technical = sent.split("INFORMATIONS TECHNIQUES")
         assert f"RELEASE       : {NAME}\n" in header
         assert "CATÉGORIE     : Films (1080p HD)\n" in header
@@ -247,6 +246,45 @@ class TestUpload:
         assert PASSKEY not in sent
         assert f"General\nComplete name : {NAME}.mkv\n\nVideo\nFormat : AVC\n\nText\nLanguage : French\n" in technical
         assert "Bon seed à tous !" in technical
+
+    @pytest.mark.parametrize("base_has_nfo", [False, True])
+    def test_release_nfo_is_in_the_torrent_sent(self, monkeypatch: Any, tmp_path: Path, base_has_nfo: bool) -> None:
+        tracker = _tracker()
+        work_dir = tmp_path / "tmp" / "uuid"
+        work_dir.mkdir(parents=True)
+        (work_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : movie.mkv\n")
+        release = tmp_path / "release"
+        release.mkdir()
+        (release / "movie.mkv").write_bytes(b"x" * 40000)
+        if base_has_nfo:
+            (release / "release.nfo").write_text("original release nfo")
+        base = Torrent(path=release, trackers=["https://fake.tracker"], private=True, piece_size=16384)
+        base.generate()
+        base.write(work_dir / "BASE.torrent")
+        (release / "release.nfo").write_text("original release nfo")
+        bodies: list[bytes] = []
+        sent: list[Torrent] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(request.read())
+            sent.append(Torrent.read(work_dir / "[T411].torrent"))
+            return httpx.Response(200, json={"success": True, "id": 42, "torrent_base64": self._site_copy(work_dir)})
+
+        async def get_name(_meta: Any) -> dict[str, str]:
+            return {"name": NAME}
+
+        _mock_http(monkeypatch, handler)
+        monkeypatch.setattr(tracker, "get_name", get_name)
+        meta = {"base_dir": str(tmp_path), "uuid": "uuid", "path": str(release), "category": "MOVIE", "resolution": "1080p", "tracker_status": {"T411": {}}}
+        assert asyncio.run(tracker.upload(meta, "")) is True
+
+        assert sent[0].dump() in bodies[0]
+        assert {f.name for f in sent[0].files} == {"movie.mkv", "release.nfo"}
+        assert sent[0].verify(release)
+        assert "private" not in sent[0].metainfo["info"]
+        assert "FICHIERS      : 2 fichier(s)" in bodies[0].decode(errors="ignore")
+        assert b"original release nfo" not in bodies[0]
+        assert {f.name for f in Torrent.read(work_dir / "[T411].torrent").files} == {"movie.mkv", "release.nfo"}
 
     def test_site_error_is_reported_without_the_response(self, monkeypatch: Any, tmp_path: Path) -> None:
         payload = {"success": False, "error": "Doublon", "torrent_base64": PASSKEY}
