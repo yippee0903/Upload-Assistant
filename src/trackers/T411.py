@@ -56,6 +56,26 @@ FILM_RESOLUTIONS: dict[str, str] = {
     "720p": "720p HD",
 }
 
+# Layout of the site's own uploader script, for releases without an NFO.
+NFO_TEMPLATE = """\
+=============================================================================
+                       T 4 1 1   R É T R O   2 0 2 6
+                La Communauté du Partage P2P Francophone
+=============================================================================
+  RELEASE       : {name}
+  CATÉGORIE     : {category} ({sub_category})
+  TAILLE TOTALE : {size} ({size_bytes} octets)
+  UPLOADER      : Membre T411
+  TRACKER       : {announce_url}
+=============================================================================
+                              INFORMATIONS TECHNIQUES
+=============================================================================
+{mediainfo}
+=============================================================================
+              Le partage est un droit, le ratio un devoir !
+              © T411 — https://t411.org/ — Bon seed à tous !
+============================================================================="""
+
 
 class T411(FrenchTrackerMixin):
     # The site's naming guide spells the source "WEB-DL", but _format_name
@@ -226,16 +246,17 @@ class T411(FrenchTrackerMixin):
 
     # ── Upload ──
 
-    def _prepare_torrent(self, torrent_path: str) -> bytes:
+    def _prepare_torrent(self, torrent_path: str) -> tuple[bytes, int]:
         """Make our own .torrent match the site rules: not private, and no
-        passkey left from a previous run that saved the site's copy here."""
+        passkey left from a previous run that saved the site's copy here.
+        Returns its bytes and the size of the release."""
         torrent = Torrent.read(torrent_path)
         torrent.metainfo["info"].pop("private", None)
         torrent.metainfo["announce"] = self.announce_url
         torrent.metainfo.pop("announce-list", None)
         torrent.metainfo["comment"] = ""
         torrent.write(torrent_path, overwrite=True)
-        return torrent.dump()
+        return torrent.dump(), torrent.size
 
     @staticmethod
     def _save_site_torrent(torrent_path: str, encoded: Any) -> bool:
@@ -271,13 +292,15 @@ class T411(FrenchTrackerMixin):
         else:
             await self.common.create_torrent_for_upload(meta, self.tracker, self.source_flag)
         torrent_path = f"{meta['base_dir']}/tmp/{meta['uuid']}/[{self.tracker}].torrent"
-        torrent_bytes = await asyncio.to_thread(self._prepare_torrent, torrent_path)
+        torrent_bytes, size_bytes = await asyncio.to_thread(self._prepare_torrent, torrent_path)
 
         name = (await self.get_name(meta))["name"]
+        category, sub_category = self._get_categories(meta)
 
-        # The original release NFO when there is one (a multi-episode
-        # MediaInfo concatenation is too long for the field); otherwise
-        # MediaInfo / a generated NFO, patched to the tracker release name.
+        # The original release NFO, untouched, when there is one (a
+        # multi-episode MediaInfo concatenation is too long for the field);
+        # otherwise the site's template around the full MediaInfo, patched to
+        # the tracker release name.
         usable_nfo = bool(nfo_files) and not await is_multi_episode_nfo(nfo_files[0])
         nfo_path = nfo_files[0] if usable_nfo else await self._get_or_generate_mediainfo_as_nfo(meta)
         if not nfo_path:
@@ -286,9 +309,22 @@ class T411(FrenchTrackerMixin):
         async with aiofiles.open(nfo_path, "rb") as f:
             nfo_text = decode_nfo(await f.read())
         if not usable_nfo:
-            nfo_text = self._patch_mi_filename(nfo_text, name)
+            if size_bytes >= 1024**3:
+                size = f"{round(size_bytes / 1024**3, 2)} Go"
+            elif size_bytes >= 1024**2:
+                size = f"{round(size_bytes / 1024**2, 2)} Mo"
+            else:
+                size = f"{round(size_bytes / 1024, 1)} Ko"
+            nfo_text = NFO_TEMPLATE.format(
+                name=name,
+                category=category,
+                sub_category=sub_category,
+                size=size,
+                size_bytes=size_bytes,
+                announce_url=self.announce_url,
+                mediainfo=self._patch_mi_filename(nfo_text, name).strip(),
+            )
 
-        category, sub_category = self._get_categories(meta)
         data = {"name": name, "category": category, "sub_category": sub_category, "nfo_text": nfo_text}
         if meta.get("poster"):
             data["poster_url"] = str(meta["poster"])

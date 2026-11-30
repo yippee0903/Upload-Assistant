@@ -111,17 +111,21 @@ class TestSearchExisting:
 
 
 class TestUpload:
-    def _upload(self, monkeypatch: Any, tmp_path: Path, handler: Any, debug: bool = False) -> tuple[bool, dict[str, Any], Path]:
+    def _upload(self, monkeypatch: Any, tmp_path: Path, handler: Any, debug: bool = False, nfo: str = "") -> tuple[bool, dict[str, Any], Path]:
         tracker = _tracker()
         _mock_http(monkeypatch, handler)
         work_dir = tmp_path / "tmp" / "uuid"
         work_dir.mkdir(parents=True)
         video = tmp_path / "movie.mkv"
         video.write_bytes(b"x" * 40000)
+        if nfo:
+            video.with_suffix(".nfo").write_text(nfo)
+            # A single-file release with an NFO would need a full rehash.
+            monkeypatch.setattr(tracker, "_recreated_torrent_if_nfo", lambda meta, common, *_args: common.create_torrent_for_upload(meta, "T411", "T411"))
         base = Torrent(path=video, trackers=["https://fake.tracker"], private=True, piece_size=16384)
         base.generate()
         base.write(work_dir / "BASE.torrent")
-        (work_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : movie.mkv\n")
+        (work_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : movie.mkv\n\nVideo\nFormat : AVC\n\nText\nLanguage : French\n")
 
         async def get_name(_meta: Any) -> dict[str, str]:
             return {"name": NAME}
@@ -182,6 +186,29 @@ class TestUpload:
         assert uploaded is True
         assert status["torrent_id"] == "42"
         assert not torrent_path.exists()
+
+    def _sent_nfo(self, monkeypatch: Any, tmp_path: Path, nfo: str = "") -> str:
+        bodies: list[bytes] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(request.read())
+            return httpx.Response(200, json={"success": True, "id": 42})
+
+        assert self._upload(monkeypatch, tmp_path, handler, nfo=nfo)[0] is True
+        return bodies[0].split(b'name="nfo_text"\r\n\r\n')[1].split(b"\r\n--")[0].decode()
+
+    def test_original_nfo_is_sent_untouched(self, monkeypatch: Any, tmp_path: Path) -> None:
+        assert self._sent_nfo(monkeypatch, tmp_path, nfo="original release nfo") == "original release nfo"
+
+    def test_without_nfo_the_site_template_holds_the_full_mediainfo(self, monkeypatch: Any, tmp_path: Path) -> None:
+        sent = self._sent_nfo(monkeypatch, tmp_path)
+        header, technical = sent.split("INFORMATIONS TECHNIQUES")
+        assert f"RELEASE       : {NAME}\n" in header
+        assert "CATÉGORIE     : Films (1080p HD)\n" in header
+        assert "TAILLE TOTALE : 39.1 Ko (40000 octets)\n" in header
+        assert PASSKEY not in sent
+        assert f"General\nComplete name : {NAME}.mkv\n\nVideo\nFormat : AVC\n\nText\nLanguage : French\n" in technical
+        assert "Bon seed à tous !" in technical
 
     def test_site_error_is_reported_without_the_response(self, monkeypatch: Any, tmp_path: Path) -> None:
         payload = {"success": False, "error": "Doublon", "torrent_base64": PASSKEY}
