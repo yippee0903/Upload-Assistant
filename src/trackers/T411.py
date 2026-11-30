@@ -210,7 +210,12 @@ class T411(FrenchTrackerMixin):
 
         titles_norm = {_normalize(t) for t in titles} - {""}
         group = self._get_release_group(meta)
-        group_re = re.compile(rf"(?<![a-z0-9]){re.escape(group)}(?![a-z0-9])", re.IGNORECASE)
+        # At the end of the name only: a group can also be a title word. The site
+        # has names ending in "- GRP (Other title)", "-[GRP]", "-GRP-NoTag", "GRP .mkv"…
+        group_re = re.compile(
+            rf"(?<![a-z0-9]){re.escape(group)}\]?(?:\s*\([^()]*\))?(?:-NoTag)?\s*(?:\.(?:mkv|mp4|avi|ts|m2ts|iso|nfo))?[^a-z0-9()]*$",
+            re.IGNORECASE,
+        )
         codec = self._codec_family(str(meta.get("video_encode") or "")) or self._codec_family(str(meta.get("video_codec") or ""))
         # A VOSTFR/VO upload must be blocked by an equivalent French-audio
         # release from ANY group or codec, so those filters must keep it.

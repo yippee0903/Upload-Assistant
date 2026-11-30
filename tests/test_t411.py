@@ -139,6 +139,20 @@ class TestSearchExisting:
             ("Some.Movie.2024.MULTi.1080p.WEB-GRP", {"video_encode": "H.264"}, True),
             # The group is a whole word.
             ("Some.Movie.2024.MULTi.1080p.WEB.H264-GRPX", {}, False),
+            # ... at the end of the name, whatever its case, not in the title.
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-FraMe", {"tag": "-FRAME"}, True),
+            ("The.Frame.2024.MULTi.1080p.WEB.H264-GRP", {"title": "The Frame", "tag": "-FraMe"}, False),
+            ("Some Movie (2024) MULTi 1080p x264-GRP (The Frame)", {"tag": "-FraMe"}, False),
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-Two-Words", {"tag": "-Two-Words"}, True),
+            # Endings found on the site.
+            ("Some Movie (2024) MULTi 1080p x264 - GRP (Other Title)", {}, True),
+            ("Some Movie (2024) MULTi 1080p x264-GRP (Other Title)-NoTag", {}, True),
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-[GRP]", {}, True),
+            ("Some Movie 2024 MULTi 1080p x264 ac3 GRP.mkv", {}, True),
+            ("Some.Movie.2024.MULTi.1080p.WEB.x264.GRP", {}, True),
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-GRP-NoTag", {}, True),
+            ("Some Movie 2024 MULTi 1080p x264-GRP .mkv", {}, True),
+            ("Some.Movie.2024.MULTi.1080p.WEB.H264-GRP\u2122", {}, True),
         ],
     )
     def test_match_precision(self, monkeypatch: Any, name: str, overrides: dict[str, Any], kept: bool) -> None:
