@@ -19,6 +19,7 @@ import langcodes
 from langcodes import tag_parser
 from torf import Torrent
 
+from cogs.redaction import Redaction
 from src.bbcode import BBCODE
 from src.console import console
 from src.exportmi import exportInfo
@@ -356,7 +357,8 @@ class COMMON:
                 return None
 
             except Exception as e:
-                console.print(f"[yellow]Warning: Could not download torrent file: {str(e)}[/yellow]")
+                # httpx errors quote the full URL, which may hold a passkey.
+                console.print(f"[yellow]Warning: Could not download torrent file: {Redaction.redact_private_info(str(e))}[/yellow]")
                 console.print("[yellow]Download manually from the tracker.[/yellow]")
                 return None
 
