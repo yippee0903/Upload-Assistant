@@ -1,0 +1,217 @@
+# T411 (t411.org) — custom-API French tracker. Covers the category names, the
+# torznab dupe search, and the upload: a non-private torrent goes out, and
+# only a matching personal torrent from the site is kept for seeding.
+
+import asyncio
+import base64
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from torf import Torrent
+
+import src.trackers.T411 as t411_module
+from src.trackers.T411 import T411
+
+PASSKEY = "secret-passkey"
+NAME = "Some.Movie.2024.MULTi.VFF.1080p.WEB.H264-GRP"
+
+
+def _tracker() -> T411:
+    return T411({"TRACKERS": {"T411": {"passkey": PASSKEY}}, "DEFAULT": {"tmdb_api": "fake"}})
+
+
+def _feed(*names: str, start: int = 1) -> str:
+    items = "".join(
+        f"<item><title><![CDATA[{name}]]></title><guid>https://t411.org/details.php?id={i}</guid><size>1000</size></item>" for i, name in enumerate(names, start)
+    )
+    return f'<?xml version="1.0"?><rss><channel>{items}</channel></rss>'
+
+
+def _mock_http(monkeypatch: Any, handler: Any) -> None:
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(t411_module.httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [
+        ({"category": "MOVIE", "resolution": "2160p", "genres": "Animation"}, ("Films", "4K UHD")),
+        ({"category": "MOVIE", "resolution": "1080p"}, ("Films", "1080p HD")),
+        ({"category": "MOVIE", "resolution": "576p"}, ("Films", "Longs-métrages / Cinéma")),
+        ({"category": "MOVIE", "resolution": "576p", "genres": "Animation"}, ("Films", "Films d'Animation & OAV")),
+        ({"category": "MOVIE", "resolution": "576p", "genres": "Documentary"}, ("Films", "Documentaires & Reportages")),
+        ({"category": "TV", "resolution": "1080p", "tv_pack": 0, "anime": True}, ("Séries", "Épisodes Individuels")),
+        ({"category": "TV", "resolution": "1080p", "tv_pack": 1, "anime": True}, ("Animes & Mangas", "Anime Saisons Complètes")),
+        ({"category": "TV", "resolution": "1080p", "tv_pack": 1}, ("Séries", "Saisons Complètes (4K / 8K / 1080p)")),
+        ({"category": "TV", "resolution": "720p", "tv_pack": 1}, ("Séries", "Saisons Complètes (HD 720p / WEB)")),
+    ],
+)
+def test_categories(meta: dict[str, Any], expected: tuple[str, str]) -> None:
+    assert _tracker()._get_categories(meta) == expected
+
+
+class TestSearchExisting:
+    def _search(self, monkeypatch: Any, handler: Any, **overrides: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        tracker = _tracker()
+        _mock_http(monkeypatch, handler)
+
+        async def checks(_meta: Any) -> bool:
+            return True
+
+        async def audio(_meta: Any) -> str:
+            return "MULTI.VFF"
+
+        monkeypatch.setattr(tracker, "get_additional_checks", checks)
+        monkeypatch.setattr(tracker, "_build_audio_string", audio)
+        meta = {"category": "MOVIE", "title": "Some Movie", "frtitle": "Un Film", "year": "2024", "tag": "-GRP", "imdb_id": 1234567, **overrides}
+        return asyncio.run(tracker.search_existing(meta)), meta
+
+    def test_queries_every_title_form_without_the_passkey(self, monkeypatch: Any) -> None:
+        params: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            params.append(dict(request.url.params))
+            return httpx.Response(200, text=_feed())
+
+        self._search(monkeypatch, handler)
+        assert params[0]["imdbid"] == "tt1234567"
+        assert [p["q"] for p in params[1:]] == ["Some Movie", "Some.Movie", "Un Film", "Un.Film"]
+        assert PASSKEY not in str(params)
+
+    def test_filters_and_merges_results(self, monkeypatch: Any) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "imdbid" in request.url.params:
+                return httpx.Response(200, text=_feed("Titre alternatif MULTi VFF 1080p-GRP"))
+            return httpx.Response(
+                200, text=_feed(NAME, NAME.replace("2024", "1999"), NAME.replace("GRP", "OTHER"), "Unrelated.2024.MULTi.VFF.1080p-GRP", start=2)
+            )
+
+        dupes, _ = self._search(monkeypatch, handler)
+        assert dupes == [
+            {"name": "Titre alternatif MULTi VFF 1080p-GRP", "size": 1000, "link": "https://t411.org/details.php?id=1", "id": "1"},
+            {"name": NAME, "size": 1000, "link": "https://t411.org/details.php?id=2", "id": "2"},
+        ]
+
+    def test_reads_every_page(self, monkeypatch: Any) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.params["offset"] == "0":
+                return httpx.Response(200, text=_feed(*["Unrelated"] * 100))
+            return httpx.Response(200, text=_feed(NAME, start=101))
+
+        dupes, _ = self._search(monkeypatch, handler, imdb_id=0)
+        assert [d["id"] for d in dupes] == ["101"]
+
+    @pytest.mark.parametrize("response", [(500, ""), (200, "<html><br></html>"), (200, '<error code="100"/>')])
+    def test_unreadable_feed_skips_the_tracker(self, monkeypatch: Any, response: tuple[int, str]) -> None:
+        dupes, meta = self._search(monkeypatch, lambda _request: httpx.Response(response[0], text=response[1]))
+        assert dupes == []
+        assert meta["skipping"] == "T411"
+
+
+class TestUpload:
+    def _upload(self, monkeypatch: Any, tmp_path: Path, handler: Any, debug: bool = False) -> tuple[bool, dict[str, Any], Path]:
+        tracker = _tracker()
+        _mock_http(monkeypatch, handler)
+        work_dir = tmp_path / "tmp" / "uuid"
+        work_dir.mkdir(parents=True)
+        video = tmp_path / "movie.mkv"
+        video.write_bytes(b"x" * 40000)
+        base = Torrent(path=video, trackers=["https://fake.tracker"], private=True, piece_size=16384)
+        base.generate()
+        base.write(work_dir / "BASE.torrent")
+        (work_dir / "MEDIAINFO_CLEANPATH.txt").write_text("General\nComplete name : movie.mkv\n")
+
+        async def get_name(_meta: Any) -> dict[str, str]:
+            return {"name": NAME}
+
+        monkeypatch.setattr(tracker, "get_name", get_name)
+        meta = {
+            "base_dir": str(tmp_path),
+            "uuid": "uuid",
+            "path": str(video),
+            "category": "MOVIE",
+            "resolution": "1080p",
+            "imdb_id": 1234567,
+            "poster": "https://image.example/p.jpg",
+            "debug": debug,
+            "tracker_status": {"T411": {}},
+        }
+        uploaded = asyncio.run(tracker.upload(meta, ""))
+        return uploaded, meta["tracker_status"]["T411"], work_dir / "[T411].torrent"
+
+    @staticmethod
+    def _site_copy(work_dir: Path, name: str = "") -> str:
+        torrent = Torrent.read(work_dir / "[T411].torrent")
+        torrent.metainfo["announce"] = f"https://t411.org/announce.php?passkey={PASSKEY}"
+        if name:
+            torrent.metainfo["info"]["name"] = name
+        return base64.b64encode(torrent.dump()).decode()
+
+    def test_sends_a_public_torrent_and_keeps_the_site_copy(self, monkeypatch: Any, tmp_path: Path) -> None:
+        bodies: list[bytes] = []
+        sent: list[Torrent] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(request.read())
+            sent.append(Torrent.read(tmp_path / "tmp" / "uuid" / "[T411].torrent"))
+            return httpx.Response(200, json={"success": True, "id": 42, "torrent_base64": self._site_copy(tmp_path / "tmp" / "uuid")})
+
+        uploaded, status, torrent_path = self._upload(monkeypatch, tmp_path, handler)
+
+        assert uploaded is True
+        assert status == {"torrent_id": "42", "status_message": "Uploaded"}
+        for value in (PASSKEY, NAME, "Films", "1080p HD", "tt1234567", "https://image.example/p.jpg", 'name="torrent_file"'):
+            assert value.encode() in bodies[0]
+        assert sent[0].dump() in bodies[0]
+        assert "private" not in sent[0].metainfo["info"]
+        assert sent[0].source == "T411"
+        assert sent[0].metainfo["announce"] == "https://t411.org/announce.php"
+        assert PASSKEY in Torrent.read(torrent_path).metainfo["announce"]
+        # The shared base torrent stays private.
+        assert Torrent.read(torrent_path.with_name("BASE.torrent")).private is True
+
+    @pytest.mark.parametrize("returned", ["missing", "invalid", "other"])
+    def test_unusable_site_torrent_is_not_seeded(self, monkeypatch: Any, tmp_path: Path, returned: str) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            encoded = {"missing": None, "invalid": "bm90IGEgdG9ycmVudA==", "other": self._site_copy(tmp_path / "tmp" / "uuid", "other.mkv")}[returned]
+            return httpx.Response(200, json={"success": True, "id": 42, "torrent_base64": encoded})
+
+        uploaded, status, torrent_path = self._upload(monkeypatch, tmp_path, handler)
+        assert uploaded is True
+        assert status["torrent_id"] == "42"
+        assert not torrent_path.exists()
+
+    def test_site_error_is_reported_without_the_response(self, monkeypatch: Any, tmp_path: Path) -> None:
+        payload = {"success": False, "error": "Doublon", "torrent_base64": PASSKEY}
+        uploaded, status, _ = self._upload(monkeypatch, tmp_path, lambda _request: httpx.Response(409, json=payload))
+        assert uploaded is False
+        assert status["status_message"] == "data error: HTTP 409: Doublon"
+
+    def test_timeout_is_not_retried(self, monkeypatch: Any, tmp_path: Path) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            raise httpx.ReadTimeout("timeout")
+
+        uploaded, status, _ = self._upload(monkeypatch, tmp_path, handler)
+        assert uploaded is False
+        assert len(calls) == 1
+        assert "check the site" in status["status_message"]
+
+    def test_debug_does_not_post(self, monkeypatch: Any, tmp_path: Path) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            raise AssertionError("debug mode must not send anything")
+
+        uploaded, _, torrent_path = self._upload(monkeypatch, tmp_path, handler, debug=True)
+        assert uploaded is True
+        assert not Torrent.read(torrent_path).private
+
+
+def test_t411_is_registered() -> None:
+    from src.trackersetup import other_api_trackers, tracker_class_map
+
+    assert tracker_class_map["T411"] is T411
+    assert "T411" in other_api_trackers

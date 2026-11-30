@@ -8,7 +8,7 @@ from src.torrent_clients.qbittorrent import linked_size_match, local_content_siz
 
 
 def test_french_announce_hosts_flag_the_tracker_for_removal() -> None:
-    for host, key in (("announce.v3x.club", "V3X"), ("draupnirr.xyz", "DRAU"), ("tk.c411.tw", "C411"), ("c411.org", "C411")):
+    for host, key in (("announce.v3x.club", "V3X"), ("draupnirr.xyz", "DRAU"), ("tk.c411.tw", "C411"), ("c411.org", "C411"), ("t411.org", "T411")):
         meta: dict[str, Any] = {"debug": False}
         asyncio.run(match_tracker_url([f"https://{host}/announce/passkey"], meta))
         assert meta["remove_trackers"] == [key], host
