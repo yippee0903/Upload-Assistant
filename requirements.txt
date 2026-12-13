@@ -42,7 +42,7 @@ setuptools==84.2.1
 tmdbsimple==2.9.8
 torf==4.3.1
 tqdm==4.70.1
-transmission_rpc==7.0.12
+transmission_rpc==7.0.13
 tvdb-v4-official==1.1.0
 unidecode==1.4.0
 urllib3==2.8.0
