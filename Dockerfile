@@ -1,4 +1,4 @@
-FROM python:3.15@sha256:d7b6a37ac99f6b70421289ab39653d5afa3442dbf8da38fe9da1faed005561d8
+FROM python:3.15@sha256:8592c9bbf1784fcd1527a9da79da79ee3cb292f691f680405ba70839f0f996f0
 
 # ── System dependencies ──────────────────────────────────────────────
 RUN apt-get update && \
