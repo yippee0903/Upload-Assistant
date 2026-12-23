@@ -23,7 +23,7 @@ guessit==4.5.5
 httpx==0.29.0
 Jinja2==3.1.6
 keyring==25.7.0
-langcodes==3.5.1
+langcodes==3.5.2
 language-data==1.4.0
 lxml==6.2.1
 nest_asyncio==1.6.0
