@@ -35,7 +35,7 @@ pyimgbox==1.0.7
 pymediainfo==8.0.0
 pyotp==2.12.5
 qbittorrent-api==2026.12.1
-regex==2026.12.23
+regex==2026.12.25
 requests==2.34.2
 rich==15.0.0
 setuptools==84.2.1
